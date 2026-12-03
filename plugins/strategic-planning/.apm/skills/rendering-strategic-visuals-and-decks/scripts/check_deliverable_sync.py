@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report drift between an architecture workbench and its generated deliverables.
 
-The renderers turn ``deliverables/data/*.json`` into HTML, SVG and decks, but nothing
+The renderers turn ``deliverables/data/*.json`` into HTML, PNG/SVG and decks, but nothing
 extracts content from the workbench Markdown into that JSON. This read-only checker
 tells an agent *what to update* so the manual sync step is targeted instead of a full
 re-read. It never edits files.
@@ -9,7 +9,7 @@ re-read. It never edits files.
 Checks (all deterministic, standard library only):
   adr-range       "ADR-001 to ADR-NNN" ranges in the JSON that stop below the latest ADR
   work-package    WP-NN headings in work-packages/README.md that no JSON mentions
-  diagram         diagrams/*.mmd with a missing or older images/*.svg, or no gallery entry
+  diagram         diagrams/*.mmd with a missing or older image, or no gallery entry
   registry        TECH-NNN upper bound in the JSON vs architecture/architecture-registry.json
   source-newer    page JSON whose source files changed since it was last stamped (hash-based)
 """
@@ -88,15 +88,20 @@ def check_work_packages(root: Path, data_text: Dict[str, str]) -> List[Dict[str,
     ]
 
 
-def check_diagrams(root: Path, deliverables: Path, data_text: Dict[str, str]) -> List[Dict[str, str]]:
+def check_diagrams(
+    root: Path,
+    deliverables: Path,
+    data_text: Dict[str, str],
+    image_format: str = "png",
+) -> List[Dict[str, str]]:
     findings = []
     gallery = data_text.get("architecture-diagrams.json", "")
     for mmd in sorted((root / "diagrams").glob("*.mmd")):
-        svg = deliverables / "images" / f"{mmd.stem}.svg"
-        if not svg.exists():
-            findings.append(_finding("diagram", f"{mmd.name} has no images/{svg.name}", "Re-render with build_deliverables.py"))
-        elif last_change(root, mmd) > last_change(root, svg):
-            findings.append(_finding("diagram", f"{mmd.name} changed after images/{svg.name}", "Re-render with build_deliverables.py"))
+        image = deliverables / "images" / f"{mmd.stem}.{image_format}"
+        if not image.exists():
+            findings.append(_finding("diagram", f"{mmd.name} has no images/{image.name}", "Re-render with build_deliverables.py"))
+        elif last_change(root, mmd) > last_change(root, image):
+            findings.append(_finding("diagram", f"{mmd.name} changed after images/{image.name}", "Re-render with build_deliverables.py"))
         if gallery and mmd.stem not in gallery:
             findings.append(_finding("diagram", f"{mmd.name} is not in architecture-diagrams.json", "Add a gallery entry (slug, title, src, summary)"))
     return findings
@@ -148,11 +153,11 @@ def check_source_newer(root: Path, data_dir: Path) -> List[Dict[str, str]]:
     return findings
 
 
-def run_checks(root: Path, deliverables: Path) -> List[Dict[str, str]]:
+def run_checks(root: Path, deliverables: Path, image_format: str = "png") -> List[Dict[str, str]]:
     data_dir = deliverables / "data"
     data_text = {f.name: f.read_text(encoding="utf-8") for f in sorted(data_dir.glob("*.json"))}
     return (check_adr_range(root, data_text) + check_work_packages(root, data_text)
-            + check_diagrams(root, deliverables, data_text) + check_registry(root, data_text)
+            + check_diagrams(root, deliverables, data_text, image_format) + check_registry(root, data_text)
             + check_source_newer(root, data_dir))
 
 
@@ -161,13 +166,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--workbench", type=Path, default=Path.cwd(), help="Workbench repo root (default: cwd).")
     ap.add_argument("--deliverables", type=Path, help="Deliverables dir (default: <workbench>/deliverables).")
     ap.add_argument("--json", action="store_true", help="Emit findings as JSON.")
+    ap.add_argument("--image-format", choices=("png", "svg"), default="png", help="Expected diagram image format (default: png).")
     args = ap.parse_args(argv)
     root = args.workbench.resolve()
     deliverables = (args.deliverables or root / "deliverables").resolve()
     if not (deliverables / "data").is_dir():
         print(f"ERROR: {deliverables / 'data'} not found", file=sys.stderr)
         return 2
-    findings = run_checks(root, deliverables)
+    findings = run_checks(root, deliverables, args.image_format)
     if args.json:
         print(json.dumps(findings, indent=2))
     elif not findings:

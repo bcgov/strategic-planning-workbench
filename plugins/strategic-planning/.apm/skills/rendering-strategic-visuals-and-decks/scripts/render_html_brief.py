@@ -526,22 +526,26 @@ def sanitize_mermaid_svg(svg_path: Path) -> Path:
     return svg_path
 
 
-def convert_mmd_to_svg(mmd_path: Path, svg_path: Path) -> Path:
-    """Deterministically convert a .mmd Mermaid file to .svg using mmdc or npx @mermaid-js/mermaid-cli."""
-    if svg_path.is_file() and svg_path.stat().st_mtime >= mmd_path.stat().st_mtime:
-        if _is_svg_img_compatible(svg_path.read_text(encoding="utf-8")):
-            return svg_path
-    svg_path.parent.mkdir(parents=True, exist_ok=True)
+def _convert_mmd(mmd_path: Path, output_path: Path, image_format: str) -> Path:
+    """Convert a Mermaid source to SVG or PNG using mmdc or npx."""
+    if output_path.is_file() and output_path.stat().st_mtime >= mmd_path.stat().st_mtime:
+        if image_format == "png" or _is_svg_img_compatible(output_path.read_text(encoding="utf-8")):
+            return output_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     mmdc = shutil.which("mmdc")
     npx = shutil.which("npx")
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as cfg_file:
         json.dump(_MERMAID_IMG_CONFIG, cfg_file)
         cfg_path = Path(cfg_file.name)
     try:
+        extra_args = ["-s", "2"] if image_format == "png" else []
         ran = False
         if mmdc:
             try:
-                subprocess.run([mmdc, "-c", str(cfg_path), "-i", str(mmd_path), "-o", str(svg_path)], check=True)
+                subprocess.run(
+                    [mmdc, "-c", str(cfg_path), *extra_args, "-i", str(mmd_path), "-o", str(output_path)],
+                    check=True,
+                )
                 ran = True
             except subprocess.CalledProcessError:
                 if not npx:
@@ -549,10 +553,24 @@ def convert_mmd_to_svg(mmd_path: Path, svg_path: Path) -> Path:
         if not ran:
             if not npx:
                 raise RuntimeError("Neither 'mmdc' nor 'npx' found on PATH to convert .mmd diagrams.")
-            subprocess.run([npx, "-y", "@mermaid-js/mermaid-cli", "-c", str(cfg_path), "-i", str(mmd_path), "-o", str(svg_path)], check=True)
+            subprocess.run(
+                [npx, "-y", "@mermaid-js/mermaid-cli", "-c", str(cfg_path), *extra_args,
+                 "-i", str(mmd_path), "-o", str(output_path)],
+                check=True,
+            )
     finally:
         cfg_path.unlink(missing_ok=True)
-    return sanitize_mermaid_svg(svg_path)
+    return output_path if image_format == "png" else sanitize_mermaid_svg(output_path)
+
+
+def convert_mmd_to_svg(mmd_path: Path, svg_path: Path) -> Path:
+    """Deterministically convert a .mmd Mermaid file to .svg."""
+    return _convert_mmd(mmd_path, svg_path, "svg")
+
+
+def convert_mmd_to_png(mmd_path: Path, png_path: Path) -> Path:
+    """Deterministically convert a .mmd Mermaid file to a 2x PNG."""
+    return _convert_mmd(mmd_path, png_path, "png")
 
 
 def resolve_image_src(
@@ -562,8 +580,11 @@ def resolve_image_src(
     convert_mmd: bool = False,
     svg_out_dir: Optional[Path] = None,
     html_output_dir: Optional[Path] = None,
+    image_format: str = "png",
 ) -> str:
-    """Resolve an image path (optionally converting .mmd -> .svg and/or embedding as base64)."""
+    """Resolve an image path, converting Mermaid sources to PNG by default."""
+    if image_format not in {"png", "svg"}:
+        raise ValueError(f"Unsupported image format: {image_format}")
     if src.startswith(("http://", "https://", "data:")):
         return src
     candidate = Path(src)
@@ -573,9 +594,15 @@ def resolve_image_src(
         candidate = candidate.resolve()
     if candidate.suffix.lower() == ".mmd":
         if not convert_mmd:
-            raise ValueError(f"Mermaid source '{src}' requires --convert-mmd to render to SVG.")
+            raise ValueError(f"Mermaid source '{src}' requires --convert-mmd to render.")
         target_dir = svg_out_dir or (candidate.parent / "rendered")
-        candidate = convert_mmd_to_svg(candidate, target_dir / f"{candidate.stem}.svg").resolve()
+        target = target_dir / f"{candidate.stem}.{image_format}"
+        converter = convert_mmd_to_png if image_format == "png" else convert_mmd_to_svg
+        candidate = converter(candidate, target).resolve()
+    elif candidate.suffix.lower() == ".svg" and image_format == "png":
+        png_candidate = candidate.with_suffix(".png")
+        if png_candidate.is_file():
+            candidate = png_candidate.resolve()
     if not candidate.is_file():
         raise FileNotFoundError(f"Image file not found: {src} (resolved: {candidate})")
     if not embed:
@@ -599,6 +626,7 @@ def render_image_figure(
     convert_mmd: bool = False,
     svg_out_dir: Optional[Path] = None,
     html_output_dir: Optional[Path] = None,
+    image_format: str = "png",
 ) -> str:
     """Render a BC Gov styled <figure> block for a diagram or image."""
     src = img["src"]
@@ -611,6 +639,7 @@ def render_image_figure(
         convert_mmd=convert_mmd,
         svg_out_dir=svg_out_dir,
         html_output_dir=html_output_dir,
+        image_format=image_format,
     )
     style_attr = f' style="width: {esc(img["width"])};"' if img.get("width") else ""
     caption_html = f"<figcaption>{esc(img['caption'])}</figcaption>" if img.get("caption") else ""
@@ -653,6 +682,7 @@ def render_executive_brief(
     nav_items: Optional[List[Tuple[str, str]]] = None,
     active_href: Optional[str] = None,
     html_output_dir: Optional[Path] = None,
+    image_format: str = "png",
 ) -> str:
     """Render an audience-tailored executive or architecture brief."""
     for req in ("title", "org_trail", "summary", "sections"):
@@ -663,7 +693,7 @@ def render_executive_brief(
 
     if data.get("hero_image"):
         parts.append(
-            f'<section class="block">{render_image_figure(data["hero_image"], base_dir, embed_images, convert_mmd=convert_mmd, svg_out_dir=svg_out_dir, html_output_dir=html_output_dir)}</section>'
+            f'<section class="block">{render_image_figure(data["hero_image"], base_dir, embed_images, convert_mmd=convert_mmd, svg_out_dir=svg_out_dir, html_output_dir=html_output_dir, image_format=image_format)}</section>'
         )
 
     highlights = data.get("highlights") or []
@@ -726,6 +756,7 @@ def render_executive_brief(
                         convert_mmd=convert_mmd,
                         svg_out_dir=svg_out_dir,
                         html_output_dir=html_output_dir,
+                        image_format=image_format,
                     )
                 )
         sec_html.append("</section>")
@@ -855,6 +886,7 @@ def render_dashboard(
     nav_items: Optional[List[Tuple[str, str]]] = None,
     active_href: Optional[str] = None,
     html_output_dir: Optional[Path] = None,
+    image_format: str = "png",
 ) -> str:
     """Render a Strategy on a Page / Portfolio Dashboard with WORK vs IDEA gating."""
     for req in ("title", "org_trail", "objectives", "work_items"):
@@ -934,7 +966,9 @@ def render_dashboard(
         diag_blocks = []
         for d in diagrams:
             heading = f"<h3>{esc(d['title'])}</h3>" if d.get("title") else ""
-            diag_blocks.append(f"{heading}{render_image_figure(d, base_dir, embed_images, html_output_dir=html_output_dir)}")
+            diag_blocks.append(
+                f"{heading}{render_image_figure(d, base_dir, embed_images, html_output_dir=html_output_dir, image_format=image_format)}"
+            )
         parts.append(
             f'<section class="block"><h2 class="section-title">Architecture and strategy diagrams</h2>{"".join(diag_blocks)}</section>'
         )
@@ -960,6 +994,7 @@ def render_architecture_on_a_page(
     nav_items: Optional[List[Tuple[str, str]]] = None,
     active_href: Optional[str] = None,
     html_output_dir: Optional[Path] = None,
+    image_format: str = "png",
 ) -> str:
     """Render a single-screen BC Gov Architecture on a Page HTML summary."""
     for req in ("title", "org_trail", "hypothesis", "invariants", "planes"):
@@ -995,6 +1030,7 @@ def render_architecture_on_a_page(
                 convert_mmd=convert_mmd,
                 svg_out_dir=svg_out_dir,
                 html_output_dir=html_output_dir,
+                image_format=image_format,
             )
             gallery_link = (
                 f' &bull; <a href="{esc(diag["gallery_href"])}" style="color: var(--color-brand-link);">View full-size diagrams</a>'
@@ -1071,6 +1107,7 @@ def render_diagram_gallery(
     convert_mmd: bool = False,
     nav_items: Optional[List[Tuple[str, str]]] = None,
     active_href: Optional[str] = None,
+    image_format: str = "png",
 ) -> List[Path]:
     """Render a domain-grouped architecture diagrams gallery and individual subpages."""
     for req in ("title", "org_trail", "summary", "domains"):
@@ -1102,6 +1139,7 @@ def render_diagram_gallery(
                 convert_mmd=convert_mmd,
                 svg_out_dir=svg_cache,
                 html_output_dir=output_dir,
+                image_format=image_format,
             )
             sub_src = resolve_image_src(
                 item["src"],
@@ -1110,6 +1148,7 @@ def render_diagram_gallery(
                 convert_mmd=convert_mmd,
                 svg_out_dir=svg_cache,
                 html_output_dir=sub_dir,
+                image_format=image_format,
             )
             sub_rel = f"diagrams/{slug}.html"
             cards.append(
@@ -1172,6 +1211,7 @@ def render_site(
     embed_images: bool = False,
     convert_mmd: bool = False,
     facts: Optional[Dict[str, str]] = None,
+    image_format: str = "png",
 ) -> List[Path]:
     """Render an index.html hub and all linked subpages with shared BC Gov navigation.
 
@@ -1238,6 +1278,7 @@ def render_site(
                     convert_mmd=convert_mmd,
                     nav_items=nav_items,
                     active_href=page["filename"],
+                    image_format=image_format,
                 )
             )
             continue
@@ -1250,6 +1291,7 @@ def render_site(
                 convert_mmd=convert_mmd, svg_out_dir=output_dir / "images",
                 nav_items=nav_items, active_href=page["filename"],
                 html_output_dir=html_out_dir,
+                image_format=image_format,
             )
         elif ptype == "logic-model":
             html_out = render_logic_model(
@@ -1261,12 +1303,14 @@ def render_site(
                 convert_mmd=convert_mmd, svg_out_dir=output_dir / "images",
                 nav_items=nav_items, active_href=page["filename"],
                 html_output_dir=html_out_dir,
+                image_format=image_format,
             )
         else:
             html_out = render_dashboard(
                 page_data, base_dir=in_path.parent, embed_images=embed_images,
                 nav_items=nav_items, active_href=page["filename"],
                 html_output_dir=html_out_dir,
+                image_format=image_format,
             )
         dest.write_text(html_out, encoding="utf-8")
         written.append(dest)
@@ -1281,7 +1325,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--output", type=Path, help="Path to write HTML output (for single-page types).")
     parser.add_argument("--output-dir", type=Path, help="Directory to write index.html and subpages (for --type site or diagram-gallery).")
     parser.add_argument("--embed-images", action="store_true", help="Embed local .svg/.png images as base64 data URIs for self-contained HTML.")
-    parser.add_argument("--convert-mmd", action="store_true", help="Deterministically convert referenced .mmd Mermaid files to .svg via mmdc/mermaid-cli.")
+    parser.add_argument("--convert-mmd", action="store_true", help="Deterministically convert referenced .mmd Mermaid files to PNG (or SVG with --image-format svg).")
+    parser.add_argument("--image-format", choices=("png", "svg"), default="png", help="Output format for converted Mermaid diagrams (default: png).")
     parser.add_argument("--validate-only", action="store_true", help="Validate input JSON without writing HTML.")
     args = parser.parse_args(argv)
 
@@ -1294,7 +1339,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"OK: {args.input} passed site validation.")
             return 0
         out_dir = args.output_dir or base_dir
-        written = render_site(data, site_dir=base_dir, output_dir=out_dir, embed_images=args.embed_images, convert_mmd=args.convert_mmd)
+        written = render_site(
+            data, site_dir=base_dir, output_dir=out_dir, embed_images=args.embed_images,
+            convert_mmd=args.convert_mmd, image_format=args.image_format,
+        )
         for p in written:
             print(f"Wrote {p}")
         return 0
@@ -1306,7 +1354,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         out_dir = args.output_dir or (args.output.parent if args.output else base_dir)
         written = render_diagram_gallery(
             data, base_dir=base_dir, output_dir=out_dir,
-            embed_images=args.embed_images, convert_mmd=args.convert_mmd,
+            embed_images=args.embed_images, convert_mmd=args.convert_mmd, image_format=args.image_format,
         )
         for p in written:
             print(f"Wrote {p}")
@@ -1316,18 +1364,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.type == "executive-brief":
         rendered = render_executive_brief(
             data, base_dir=base_dir, embed_images=args.embed_images, convert_mmd=args.convert_mmd,
-            html_output_dir=html_out_dir,
+            html_output_dir=html_out_dir, image_format=args.image_format,
         )
     elif args.type == "logic-model":
         rendered = render_logic_model(data)
     elif args.type == "architecture-on-a-page":
         rendered = render_architecture_on_a_page(
             data, base_dir=base_dir, embed_images=args.embed_images, convert_mmd=args.convert_mmd,
-            html_output_dir=html_out_dir,
+            html_output_dir=html_out_dir, image_format=args.image_format,
         )
     else:
         rendered = render_dashboard(
-            data, base_dir=base_dir, embed_images=args.embed_images, html_output_dir=html_out_dir,
+            data, base_dir=base_dir, embed_images=args.embed_images,
+            html_output_dir=html_out_dir, image_format=args.image_format,
         )
 
     if args.validate_only:
