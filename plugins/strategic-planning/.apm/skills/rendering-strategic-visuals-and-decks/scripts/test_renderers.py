@@ -246,6 +246,33 @@ class TestRenderers(unittest.TestCase):
             self.assertEqual(calls[1][0], "/usr/local/bin/npx")
             self.assertIn("-c", calls[0])
 
+    def test_convert_mmd_to_png_uses_scale_and_png_output(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mmd = tmp_path / "sample.mmd"
+            png = tmp_path / "out" / "sample.png"
+            mmd.write_text("flowchart LR\nA --> B\n", encoding="utf-8")
+            calls = []
+
+            def fake_run(cmd, check=True):
+                calls.append(cmd)
+                png.parent.mkdir(parents=True, exist_ok=True)
+                png.write_bytes(b"\x89PNG\r\n\x1a\n")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (
+                mock.patch.object(render_html_brief.shutil, "which", side_effect=lambda name: "/usr/local/bin/mmdc" if name == "mmdc" else None),
+                mock.patch.object(render_html_brief.subprocess, "run", side_effect=fake_run),
+            ):
+                result = render_html_brief.convert_mmd_to_png(mmd, png)
+
+            self.assertEqual(result, png)
+            self.assertIn("-s", calls[0])
+            self.assertEqual(calls[0][calls[0].index("-o") + 1], str(png))
+
     def test_sanitize_mermaid_svg_and_stale_foreignobject_regeneration(self) -> None:
         from unittest import mock
 
@@ -374,12 +401,13 @@ class TestRenderers(unittest.TestCase):
                 ],
             }
 
-            def fake_convert(mmd_path: Path, svg_path: Path) -> Path:
-                svg_path.parent.mkdir(parents=True, exist_ok=True)
-                svg_path.write_text("<svg></svg>", encoding="utf-8")
-                return svg_path
+            def fake_convert(mmd_path: Path, png_path: Path) -> Path:
+                png_path.parent.mkdir(parents=True, exist_ok=True)
+                png_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+                return png_path
 
-            with mock.patch.object(render_html_brief, "convert_mmd_to_svg", side_effect=fake_convert):
+            (img_dir / "conceptual.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            with mock.patch.object(render_html_brief, "convert_mmd_to_png", side_effect=fake_convert):
                 render_html_brief.render_site(
                     site_data, site_dir=data_dir, output_dir=out_dir, embed_images=False, convert_mmd=True
                 )
@@ -389,10 +417,10 @@ class TestRenderers(unittest.TestCase):
             gal_html = (out_dir / "architecture-diagrams.html").read_text(encoding="utf-8")
             sub_html = (out_dir / "diagrams" / "flow.html").read_text(encoding="utf-8")
 
-            self.assertIn('src="images/conceptual.svg"', brief_html)
-            self.assertIn('src="images/flow.svg"', aoap_html)
-            self.assertIn('src="images/flow.svg"', gal_html)
-            self.assertIn('src="../images/flow.svg"', sub_html)
+            self.assertIn('src="images/conceptual.png"', brief_html)
+            self.assertIn('src="images/flow.png"', aoap_html)
+            self.assertIn('src="images/flow.png"', gal_html)
+            self.assertIn('src="../images/flow.png"', sub_html)
 
             missing_payload = {
                 "title": "Missing",

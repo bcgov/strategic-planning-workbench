@@ -1,13 +1,13 @@
 # Deliverables sync workflow
 
-For projects that keep generated audience pages under `deliverables/` (HTML site, SVGs, executive deck) fed by an architecture workbench (`02-architecture.md`, `architecture/`, `adrs/`, `work-packages/`, `diagrams/*.mmd`). Sources are often edited by people or AI directly; the JSON must follow deterministically where possible and by an LLM where not.
+For projects that keep generated audience pages under `deliverables/` (HTML site, PNGs, executive deck) fed by an architecture workbench (`02-architecture.md`, `architecture/`, `adrs/`, `work-packages/`, `diagrams/*.mmd`). Sources are often edited by people or AI directly; the JSON must follow deterministically where possible and by an LLM where not.
 
 ## Three kinds of content, three mechanisms
 
 | Content | Mechanism | Deterministic? |
 |---|---|---|
 | Mechanical facts: latest ADR, ADR/TECH ranges and counts, work-package IDs, diagram count | `{{token}}` placeholders in the JSON, expanded at render time by `build_deliverables.py` (see `deliverable_lock.py facts`) | Yes, cannot drift |
-| Diagram images | `.mmd` to `.svg` conversion, skipped when the SVG is newer | Yes |
+| Diagram images | `.mmd` to 2x `.png` conversion, skipped when the PNG is newer; use `--image-format svg` only for SVG-first publishing | Yes |
 | Narrative summaries, claims, decisions | LLM edit of the page JSON, guided by a hash-based worklist | Detection is deterministic; the edit is generative and reviewed |
 
 Tokens: `{{adr.latest}}` `{{adr.count}}` `{{adr.range}}` `{{tech.latest}}` `{{tech.count}}` `{{tech.range}}` `{{wp.count}}` `{{wp.ids}}` `{{diagram.count}}`. An unknown token fails the build. Replace any hardcoded range or count the checker flags with a token.
@@ -26,10 +26,10 @@ Tokens: `{{adr.latest}}` `{{adr.count}}` `{{adr.range}}` `{{tech.latest}}` `{{te
 
 - `data/sources.json`: per page, the globs (relative to the repo root) that feed it. `defaults` applies to pages without an entry; `$defaults` inside a list extends it. Narrow each page to its real sources so unrelated edits do not mark it stale. Created by `deliverable_lock.py init`.
 - `data/sync.lock.json`: generated hashes, commit and date per page. Commit it with the JSON.
-- `check_deliverable_sync.py`: extra read-only checks (stale hardcoded ADR/TECH ranges, work packages missing from the JSON, missing or older SVGs, diagrams absent from the gallery).
+- `check_deliverable_sync.py`: extra read-only checks (stale hardcoded ADR/TECH ranges, work packages missing from the JSON, missing or older PNGs, diagrams absent from the gallery).
 
 ## Rules
 
-- Never hand-edit generated HTML or SVG; the next build overwrites it.
+- Never hand-edit generated HTML, PNG, or SVG; the next build overwrites it.
 - `render_html_brief.py --type site --validate-only` checks only `site.json`; use `build_deliverables.py --check` to validate every page.
 - New sources: add them to `sources.json`; a new file matching an existing glob marks the page stale automatically.

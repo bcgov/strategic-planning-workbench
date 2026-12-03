@@ -2,7 +2,7 @@
 """One-command validate, render and verify for a workbench's ``deliverables/`` folder.
 
 Runs, in order: drift report, real validation of every page JSON listed in
-``data/site.json`` (existence, emoji, required fields), site render with Mermaid to SVG
+``data/site.json`` (existence, emoji, required fields), site render with Mermaid to PNG
 conversion, deck render (Marp and pptx-spec), and a relative link and anchor check.
 Standard library only; Mermaid conversion needs ``mmdc`` or ``npx``.
 """
@@ -74,15 +74,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--deliverables", type=Path, help="Deliverables dir (default: <workbench>/deliverables).")
     ap.add_argument("--check", action="store_true", help="Drift report and validation only; write nothing. Exit 1 if any page is stale.")
     ap.add_argument("--allow-stale", action="store_true", help="Render even when pages are stale or unstamped (default: refuse).")
-    ap.add_argument("--skip-mmd", action="store_true", help="Do not convert .mmd to .svg (reuse existing images).")
+    ap.add_argument("--skip-mmd", action="store_true", help="Do not convert .mmd files (reuse existing images).")
     ap.add_argument("--skip-deck", action="store_true", help="Do not render the executive deck.")
+    ap.add_argument("--image-format", choices=("png", "svg"), default="png",
+                    help="Diagram image format for HTML and SharePoint (default: png).")
     args = ap.parse_args(argv)
     root = args.workbench.resolve()
     out = (args.deliverables or root / "deliverables").resolve()
     data_dir = out / "data"
 
     print("== 1/4 Drift report")
-    drift = check_deliverable_sync.run_checks(root, out) if data_dir.is_dir() else []
+    drift = check_deliverable_sync.run_checks(root, out, args.image_format) if data_dir.is_dir() else []
     for f in drift:
         print(f"[DRIFT] {f['category']}: {f['message']}")
     print("none" if not drift else f"{len(drift)} finding(s)")
@@ -103,9 +105,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if drift else 0
 
     print("== 3/4 Render")
+    if not args.skip_mmd:
+        images_dir = out / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        converter = (
+            render_html_brief.convert_mmd_to_png
+            if args.image_format == "png"
+            else render_html_brief.convert_mmd_to_svg
+        )
+        for mmd in sorted((root / "diagrams").glob("*.mmd")):
+            converter(mmd, images_dir / f"{mmd.stem}.{args.image_format}")
     site = json.loads((data_dir / "site.json").read_text(encoding="utf-8"))
     facts = deliverable_lock.derive_facts(root)
-    written = render_html_brief.render_site(site, site_dir=data_dir, output_dir=out, convert_mmd=not args.skip_mmd, facts=facts)
+    written = render_html_brief.render_site(
+        site, site_dir=data_dir, output_dir=out, convert_mmd=not args.skip_mmd,
+        facts=facts, image_format=args.image_format,
+    )
     print(f"Wrote {len(written)} HTML file(s)")
     deck = data_dir / "executive-deck.json"
     if deck.exists() and not args.skip_deck:

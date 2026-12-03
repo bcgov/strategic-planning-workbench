@@ -59,7 +59,7 @@ Check outputs against [acceptance-criteria.md](references/acceptance-criteria.md
 ## Dependencies
 
 - **HTML, Mermaid, Marp Markdown, and `pptx-spec` JSON rendering (`scripts/render_*.py`):** Python 3.10+ standard library only (zero third-party `pip` packages). Supports `--embed-images` in `render_html_brief.py` to inline `.svg`/`.png` diagrams as self-contained data URIs.
-- **Mermaid `.mmd` to `.svg`/`.png` image conversion (optional, for embedding diagrams in HTML/decks):** Node.js with `@mermaid-js/mermaid-cli` (`npx -y @mermaid-js/mermaid-cli -i <diagram.mmd> -o <out.svg>`).
+- **Mermaid `.mmd` to PNG conversion (default):** `build_deliverables.py` generates 2x PNGs for reliable SharePoint/SitePages rendering and rewrites Mermaid and legacy `.svg` references to the matching `.png` when available. Use `--image-format svg` for SVG-first web publishing. Requires Node.js with `@mermaid-js/mermaid-cli`.
 - **Binary PowerPoint (`.pptx`) generation:** Delegates to `bc-gov-design-system` (`generate.js` and `bc-logo.png` in that skill), which requires **Node.js** and **`pptxgenjs`** (`npm install pptxgenjs`).
 - **Optional Marp HTML/PDF export:** Requires `@marp-team/marp-cli` (`npx @marp-team/marp-cli`).
 

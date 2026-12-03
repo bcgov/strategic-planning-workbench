@@ -27,7 +27,7 @@ def make_workbench(root: Path, adr_range: str = "ADR-001 to ADR-003", date: str 
     dl = root / "deliverables"
     (dl / "data").mkdir(parents=True)
     (dl / "images").mkdir()
-    (dl / "images" / "flow.svg").write_text("<svg/>", encoding="utf-8")
+    (dl / "images" / "flow.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     (dl / "data" / "page.json").write_text(json.dumps({
         "title": "T", "org_trail": "O", "date": date, "summary": f"{adr_range}; WP-01 and WP-01C"}), encoding="utf-8")
     (dl / "data" / "architecture-diagrams.json").write_text(json.dumps({"slug": "flow"}), encoding="utf-8")
@@ -57,14 +57,14 @@ class TestSyncChecker(unittest.TestCase):
             (dl / "data" / "page.json").write_text(json.dumps({"summary": "ADR-001 to ADR-003 and ADR-002 to ADR-002 WP-01 WP-01C"}), encoding="utf-8")
             self.assertEqual([f for f in sync.run_checks(root, dl) if f["category"] == "adr-range"], [])
 
-    def test_missing_svg_and_gallery_entry_flagged(self) -> None:
+    def test_missing_png_and_gallery_entry_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dl = make_workbench(root)
-            (dl / "images" / "flow.svg").unlink()
+            (dl / "images" / "flow.png").unlink()
             (root / "diagrams" / "other.mmd").write_text("flowchart LR\nA-->B\n", encoding="utf-8")
             msgs = " ".join(f["message"] for f in sync.run_checks(root, dl) if f["category"] == "diagram")
-            self.assertIn("flow.mmd has no images/flow.svg", msgs)
+            self.assertIn("flow.mmd has no images/flow.png", msgs)
             self.assertIn("other.mmd is not in architecture-diagrams.json", msgs)
 
     def test_legacy_date_check_without_sources_json(self) -> None:
@@ -108,7 +108,9 @@ class TestLockfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root, data = self._setup(tmp)
             lock.stamp(root, data, ["page.json"])
-            (root / "adrs" / "README.md").write_bytes((root / "adrs" / "README.md").read_bytes().replace(b"\n", b"\r\n"))
+            readme = root / "adrs" / "README.md"
+            lf_bytes = readme.read_bytes().replace(b"\r\n", b"\n")
+            readme.write_bytes(lf_bytes.replace(b"\n", b"\r\n"))
             self.assertEqual(lock.status(root, data)[1]["state"], "ok")  # CRLF only
             (root / "diagrams" / "new.mmd").write_text("flowchart LR\nA-->B\n", encoding="utf-8")
             (root / "diagrams" / "flow.mmd").unlink()
